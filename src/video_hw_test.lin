@@ -2,7 +2,7 @@
 
 import core.ffi
 import dynload
-import media_player
+import player
 import std.os
 import std.testing
 
@@ -89,37 +89,37 @@ pub fun TestMockVideoHwDylibWithMediaPlayer(t: ^testing.Test) {
 	}
 	let rawHandle = codec.RawHandle()
 
-	// Drive VideoHwCodec directly through media_player.MediaPlayer!
-	var player = media_player.MediaPlayer.New(.ExternalClock)
-	player.Play(0)
-	let pkt1 = media_player.EncodedPacket{
+	// Drive VideoHwCodec directly through player.MediaPlayer!
+	var mp = player.MediaPlayer.New(.ExternalClock)
+	mp.Play(0)
+	let pkt1 = player.EncodedPacket{
 		ptsUs: 0
 		dtsUs: 0
 		keyframe: true
 		data: [42u8, 1u8, 2u8, 3u8]
 	}
-	let pkt2 = media_player.EncodedPacket{
+	let pkt2 = player.EncodedPacket{
 		ptsUs: 33333
 		dtsUs: 33333
 		keyframe: false
 		data: [84u8, 4u8, 5u8, 6u8]
 	}
-	match player.PushVideoPacket(pkt1, var codec) {
+	match mp.PushVideoPacket(pkt1, var codec) {
 		.Ok(_) => {}
 		.Err(e) => {
 			t.Fail("PushVideoPacket 1 failed: " + e.ToString())
 			return
 		}
 	}
-	match player.PushVideoPacket(pkt2, var codec) {
+	match mp.PushVideoPacket(pkt2, var codec) {
 		.Ok(_) => {}
 		.Err(e) => {
 			t.Fail("PushVideoPacket 2 failed: " + e.ToString())
 			return
 		}
 	}
-	t.Equal(player.VideoQueueLen(), 2, "2 decoded HW frames queued")
-	match player.TickVideo(0) {
+	t.Equal(mp.VideoQueueLen(), 2, "2 decoded HW frames queued")
+	match mp.TickVideo(0) {
 		.Some(frame) => {
 			t.Equal(frame.width, 16, "frame width")
 			t.Equal(frame.height, 16, "frame height")
@@ -130,7 +130,7 @@ pub fun TestMockVideoHwDylibWithMediaPlayer(t: ^testing.Test) {
 	}
 
 	// SeekTo calls codec.Flush() cleanly.
-	player.SeekTo(0, 0, var codec)
+	mp.SeekTo(0, 0, var codec)
 	t.Equal(codec.FlushCount(), 1, "Flush called by MediaPlayer.SeekTo")
 	match codec.Reset() {
 		.Ok(_) => {}

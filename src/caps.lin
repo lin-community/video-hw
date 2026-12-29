@@ -1,7 +1,7 @@
 //! Hardware video codec enums, backend descriptors, and caps/probing utilities.
 
 import dynload
-import media_player
+import player
 
 /// Environment variable overriding the native hardware video codec shim path.
 pub const ENV_VIDEO_HW_SHIM_LIB: String = "LIN_VIDEO_HW_SHIM_LIB"
@@ -179,10 +179,10 @@ pub struct HwDecoderConfig {
 }
 
 def HwDecoderConfig {
-	pub fun Validate(self) -> Unit ! media_player.MediaError {
-		try media_player.ValidateFrameDims(self.width, self.height)
+	pub fun Validate(self) -> Unit ! player.MediaError {
+		try player.ValidateFrameDims(self.width, self.height)
 		if self.width % 2 != 0 || self.height % 2 != 0 {
-			return .Err(media_player.NewError(.InvalidDimensions, "video-hw: dimensions must be even"))
+			return .Err(player.NewError(.InvalidDimensions, "video-hw: dimensions must be even"))
 		}
 		.Ok(.())
 	}
@@ -247,21 +247,16 @@ pub fun ProbeAllBackends() -> List[HwBackendInfo] {
 }
 
 /// Converts a hardware `NV12` surface (`Y` plane + interleaved `UV` plane) into `RGBA8888`.
-/// Reuses `media_player.Yuv420ToRgba8888Into` after de-interleaving chroma planes.
-pub fun Nv12ToRgba8888Into(
-	nv12: Slice[U8],
-	width: I64,
-	height: I64,
-	rgbaOut: Slice[U8],
-) -> Unit ! media_player.MediaError {
-	try media_player.ValidateFrameDims(width, height)
+/// Reuses `player.Yuv420ToRgba8888Into` after de-interleaving chroma planes.
+pub fun Nv12ToRgba8888Into(nv12: Slice[U8], width: I64, height: I64, rgbaOut: Slice[U8]) -> Unit ! player.MediaError {
+	try player.ValidateFrameDims(width, height)
 	if width % 2 != 0 || height % 2 != 0 {
-		return .Err(media_player.NewError(.InvalidDimensions, "video-hw: NV12 dimensions must be even"))
+		return .Err(player.NewError(.InvalidDimensions, "video-hw: NV12 dimensions must be even"))
 	}
 	let lumaLen = width * height
 	let chromaLen = width / 2 * (height / 2)
 	if nv12.Len() < lumaLen + chromaLen * 2 {
-		return .Err(media_player.NewError(.BufferTooSmall, "video-hw: truncated NV12 buffer"))
+		return .Err(player.NewError(.BufferTooSmall, "video-hw: truncated NV12 buffer"))
 	}
 	let uPlane = List[U8].WithCapacity(chromaLen)
 	let vPlane = List[U8].WithCapacity(chromaLen)
@@ -271,28 +266,15 @@ pub fun Nv12ToRgba8888Into(
 		vPlane.Push(nv12[lumaLen + i * 2 + 1])
 		i += 1
 	}
-	media_player.Yuv420ToRgba8888Into(
-		nv12[0..lumaLen],
-		uPlane.AsSlice(),
-		vPlane.AsSlice(),
-		width,
-		height,
-		.Bt709,
-		rgbaOut,
-	)
+	player.Yuv420ToRgba8888Into(nv12[0..lumaLen], uPlane.AsSlice(), vPlane.AsSlice(), width, height, .Bt709, rgbaOut)
 }
 
 /// Swizzles a `BGRA8888` surface into `RGBA8888`.
-pub fun BgraToRgba8888Into(
-	bgra: Slice[U8],
-	width: I64,
-	height: I64,
-	rgbaOut: Slice[U8],
-) -> Unit ! media_player.MediaError {
-	try media_player.ValidateFrameDims(width, height)
+pub fun BgraToRgba8888Into(bgra: Slice[U8], width: I64, height: I64, rgbaOut: Slice[U8]) -> Unit ! player.MediaError {
+	try player.ValidateFrameDims(width, height)
 	let needed = width * height * 4
 	if bgra.Len() < needed || rgbaOut.Len() < needed {
-		return .Err(media_player.NewError(.BufferTooSmall, "video-hw: BGRA/RGBA buffer too small"))
+		return .Err(player.NewError(.BufferTooSmall, "video-hw: BGRA/RGBA buffer too small"))
 	}
 	var i: I64 = 0
 	for i < needed {

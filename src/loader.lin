@@ -1,11 +1,11 @@
-//! Dynamic hardware video codec shim loader (`dynload 0.1.5`) and `media_player.VideoCodec`.
+//! Dynamic hardware video codec shim loader (`dynload 0.1.5`) and `player.VideoCodec`.
 //!
 //! All FFI calls pass scalars and pointers only (never passing structs by value).
 
 import bytes
 import core.ffi
 import dynload
-import media_player
+import player
 
 /// Resolved flat C ABI hardware video decoder function table.
 pub struct VideoHwVtable {
@@ -50,37 +50,37 @@ pub struct VideoHwLib {
 }
 
 def VideoHwLib {
-	pub fun Load(path: String) -> VideoHwLib ! media_player.MediaError {
+	pub fun Load(path: String) -> VideoHwLib ! player.MediaError {
 		if path.Len() == 0 {
-			return .Err(media_player.NewError(.CodecNotFound, "video-hw: shim path must not be empty"))
+			return .Err(player.NewError(.CodecNotFound, "video-hw: shim path must not be empty"))
 		}
 		let reg = dynload.SafeRegistry[VideoHwVtable].New()
 		match reg.LoadFrom(path, ResolveVideoHwShim) {
 			.Ok(_) => .Ok(VideoHwLib{ registry: reg })
-			.Err(e) => .Err(media_player.NewError(.CodecNotFound, "video-hw load failed: " + e.ToString()))
+			.Err(e) => .Err(player.NewError(.CodecNotFound, "video-hw load failed: " + e.ToString()))
 		}
 	}
 
-	pub fun LoadFromEnv() -> VideoHwLib ! media_player.MediaError {
+	pub fun LoadFromEnv() -> VideoHwLib ! player.MediaError {
 		let cands = dynload.ResolveCandidates("", ENV_VIDEO_HW_SHIM_LIB, [])
 		if cands.Len() == 0 {
-			return .Err(media_player.NewError(.CodecNotFound, "video-hw: " + ENV_VIDEO_HW_SHIM_LIB + " is not set"))
+			return .Err(player.NewError(.CodecNotFound, "video-hw: " + ENV_VIDEO_HW_SHIM_LIB + " is not set"))
 		}
 		let reg = dynload.SafeRegistry[VideoHwVtable].New()
 		match reg.LoadCandidates(cands, ResolveVideoHwShim) {
 			.Ok(_) => .Ok(VideoHwLib{ registry: reg })
-			.Err(e) => .Err(media_player.NewError(.CodecNotFound, "video-hw load failed: " + e.ToString()))
+			.Err(e) => .Err(player.NewError(.CodecNotFound, "video-hw load failed: " + e.ToString()))
 		}
 	}
 
-	pub fun Table(self) -> VideoHwVtable ! media_player.MediaError {
+	pub fun Table(self) -> VideoHwVtable ! player.MediaError {
 		match self.registry.Current() {
 			.Some(vt) => .Ok(vt)
-			.None => .Err(media_player.NewError(.CodecNotFound, "video-hw: library not loaded"))
+			.None => .Err(player.NewError(.CodecNotFound, "video-hw: library not loaded"))
 		}
 	}
 
-	pub fun ProbeCaps(self, codec: HwCodecKind) -> HwProfileCaps ! media_player.MediaError {
+	pub fun ProbeCaps(self, codec: HwCodecKind) -> HwProfileCaps ! player.MediaError {
 		let vt = try self.Table()
 		var maxW: I32 = 0
 		var maxH: I32 = 0
@@ -88,7 +88,7 @@ def VideoHwLib {
 		let fnCaps = vt.probeCaps
 		let rc = unsafe { fnCaps.Call(codec.ToAbiId(), &maxW, &maxH, &accel) }
 		if rc != 0 {
-			return .Err(media_player.NewError(.CodecNotFound, "video-hw: probe_caps failed with code " + rc.ToString()))
+			return .Err(player.NewError(.CodecNotFound, "video-hw: probe_caps failed with code " + rc.ToString()))
 		}
 		.Ok(HwProfileCaps{
 			codec: codec
@@ -109,7 +109,7 @@ fun ZeroFrameBuf(n: I64) -> List[U8] {
 	buf
 }
 
-/// Hardware video decoder session implementing `media_player.VideoCodec`.
+/// Hardware video decoder session implementing `player.VideoCodec`.
 pub struct VideoHwCodec {
 	vt: VideoHwVtable
 	handle: ?*ffi.CVoid
@@ -121,11 +121,11 @@ pub struct VideoHwCodec {
 
 def VideoHwCodec {
 	/// Opens a hardware video decoder session over `lib` for `cfg`.
-	pub fun Open(lib: VideoHwLib, cfg: HwDecoderConfig) -> VideoHwCodec ! media_player.MediaError {
+	pub fun Open(lib: VideoHwLib, cfg: HwDecoderConfig) -> VideoHwCodec ! player.MediaError {
 		try cfg.Validate()
 		let caps = try lib.ProbeCaps(cfg.codec)
 		if cfg.width > caps.maxWidth || cfg.height > caps.maxHeight {
-			return .Err(media_player.NewError(.InvalidDimensions, "video-hw: dimensions exceed hardware profile limits"))
+			return .Err(player.NewError(.InvalidDimensions, "video-hw: dimensions exceed hardware profile limits"))
 		}
 		let vt = try lib.Table()
 		var h: ?*ffi.CVoid = .None
@@ -134,7 +134,7 @@ def VideoHwCodec {
 			fnOpen.Call(cfg.codec.ToAbiId(), cfg.width as I32, cfg.height as I32, cfg.outputFormat.ToAbiId(), &h)
 		}
 		if rc != 0 || h == .None {
-			return .Err(media_player.NewError(.DecodeError, "video-hw: decoder_open failed with code " + rc.ToString()))
+			return .Err(player.NewError(.DecodeError, "video-hw: decoder_open failed with code " + rc.ToString()))
 		}
 		.Ok(VideoHwCodec{
 			vt: vt
@@ -168,18 +168,18 @@ def VideoHwCodec {
 	}
 
 	/// Resets the hardware decoder session state.
-	pub fun Reset(var self) -> Unit ! media_player.MediaError {
+	pub fun Reset(var self) -> Unit ! player.MediaError {
 		if !self.open {
-			return .Err(media_player.NewError(.DecodeError, "video-hw: decoder is closed"))
+			return .Err(player.NewError(.DecodeError, "video-hw: decoder is closed"))
 		}
 		let raw = match self.handle {
 			.Some(p) => p
-			.None => return .Err(media_player.NewError(.DecodeError, "video-hw: handle missing"))
+			.None => return .Err(player.NewError(.DecodeError, "video-hw: handle missing"))
 		}
 		let fnReset = self.vt.reset
 		let rc = unsafe { fnReset.Call(raw) }
 		if rc != 0 {
-			return .Err(media_player.NewError(.DecodeError, "video-hw: reset failed with code " + rc.ToString()))
+			return .Err(player.NewError(.DecodeError, "video-hw: reset failed with code " + rc.ToString()))
 		}
 		.Ok(.())
 	}
@@ -200,22 +200,19 @@ def VideoHwCodec {
 	}
 }
 
-def VideoHwCodec: media_player.VideoCodec {
+def VideoHwCodec: player.VideoCodec {
 	pub fun Name(self) -> String {
 		"video-hw:" + self.cfg.codec.ToString()
 	}
 
-	pub fun DecodeFrame(
-		var self,
-		pkt: media_player.EncodedPacket,
-	) -> ?media_player.VideoFrame ! media_player.MediaError {
-		try media_player.ValidatePacket(pkt)
+	pub fun DecodeFrame(var self, pkt: player.EncodedPacket) -> ?player.VideoFrame ! player.MediaError {
+		try player.ValidatePacket(pkt)
 		if !self.open {
-			return .Err(media_player.NewError(.DecodeError, "video-hw: decoder is closed"))
+			return .Err(player.NewError(.DecodeError, "video-hw: decoder is closed"))
 		}
 		let raw = match self.handle {
 			.Some(p) => p
-			.None => return .Err(media_player.NewError(.DecodeError, "video-hw: handle missing"))
+			.None => return .Err(player.NewError(.DecodeError, "video-hw: handle missing"))
 		}
 		let pktCopy = List[U8].WithCapacity(pkt.data.Len())
 		bytes.AppendList(pktCopy, pkt.data)
@@ -228,7 +225,7 @@ def VideoHwCodec: media_player.VideoCodec {
 			}
 		}
 		if subRc != 0 {
-			return .Err(media_player.NewError(.DecodeError, "video-hw: submit_packet failed: " + subRc.ToString()))
+			return .Err(player.NewError(.DecodeError, "video-hw: submit_packet failed: " + subRc.ToString()))
 		}
 
 		let pixels = self.cfg.width * self.cfg.height
@@ -254,11 +251,11 @@ def VideoHwCodec: media_player.VideoCodec {
 			return .Ok(.None)
 		}
 		if recvRc != 0 {
-			return .Err(media_player.NewError(.DecodeError, "video-hw: receive_frame failed: " + recvRc.ToString()))
+			return .Err(player.NewError(.DecodeError, "video-hw: receive_frame failed: " + recvRc.ToString()))
 		}
 		let w = outW as I64
 		let h = outH as I64
-		try media_player.ValidateFrameDims(w, h)
+		try player.ValidateFrameDims(w, h)
 		let rgbaBuf = ZeroFrameBuf(w * h * 4)
 		let fmt = HwPixelFormat.FromAbiId(outFmt)
 		match fmt {
@@ -267,7 +264,7 @@ def VideoHwCodec: media_player.VideoCodec {
 			.Rgba => {
 				let n = w * h * 4
 				if outLen as I64 < n {
-					return .Err(media_player.NewError(.BufferTooSmall, "video-hw: truncated RGBA surface"))
+					return .Err(player.NewError(.BufferTooSmall, "video-hw: truncated RGBA surface"))
 				}
 				var i: I64 = 0
 				for i < n {
@@ -277,7 +274,7 @@ def VideoHwCodec: media_player.VideoCodec {
 			}
 		}
 		self.decodedFrames += 1
-		.Ok(.Some(media_player.VideoFrame{
+		.Ok(.Some(player.VideoFrame{
 			width: w
 			height: h
 			ptsUs: outPts
