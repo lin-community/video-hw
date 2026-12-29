@@ -7,19 +7,140 @@ import std.os
 import std.testing
 
 @Test
-pub fun TestBackendProbeAndColorConversions(t: ^testing.Test) {
+pub fun TestHwBackendKindEqAndToString(t: ^testing.Test) {
+	let kinds: List[HwBackendKind] = [.VideoToolbox, .VaApi, .Nvenc, .MediaCodec, .Shim]
+	let names: List[String] = ["videotoolbox", "vaapi", "nvenc", "mediacodec", "shim"]
+	var i: I64 = 0
+	for i < kinds.Len() {
+		t.Equal(kinds[i].ToString(), names[i], "backend name")
+		var j: I64 = 0
+		for j < kinds.Len() {
+			t.Equal(kinds[i] == kinds[j], i == j, "backend Eq reflexivity/inequality")
+			j += 1
+		}
+		i += 1
+	}
+}
+
+@Test
+pub fun TestHwCodecKindAbiAndEq(t: ^testing.Test) {
+	let codecs: List[HwCodecKind] = [.H264, .Hevc, .Av1, .Vp9]
+	let names: List[String] = ["h264", "hevc", "av1", "vp9"]
+	let ids: List[I32] = [1, 2, 3, 4]
+	var i: I64 = 0
+	for i < codecs.Len() {
+		t.Equal(codecs[i].ToString(), names[i], "codec name")
+		t.Equal(codecs[i].ToAbiId(), ids[i], "codec ABI id")
+		var j: I64 = 0
+		for j < codecs.Len() {
+			t.Equal(codecs[i] == codecs[j], i == j, "codec Eq")
+			j += 1
+		}
+		i += 1
+	}
+}
+
+@Test
+pub fun TestHwPixelFormatAbiRoundTrip(t: ^testing.Test) {
+	let fmts: List[HwPixelFormat] = [.Nv12, .Bgra, .Rgba]
+	let names: List[String] = ["nv12", "bgra", "rgba"]
+	let ids: List[I32] = [0, 1, 2]
+	var i: I64 = 0
+	for i < fmts.Len() {
+		t.Equal(fmts[i].ToString(), names[i], "pixel format name")
+		t.Equal(fmts[i].ToAbiId(), ids[i], "pixel format ABI id")
+		t.Assert(HwPixelFormat.FromAbiId(ids[i]) == fmts[i], "FromAbiId roundtrip")
+		var j: I64 = 0
+		for j < fmts.Len() {
+			t.Equal(fmts[i] == fmts[j], i == j, "pixel format Eq")
+			j += 1
+		}
+		i += 1
+	}
+	t.Assert(HwPixelFormat.FromAbiId(99) == .Rgba, "unknown ABI id falls back to Rgba")
+	t.Assert(HwPixelFormat.FromAbiId(-1) == .Rgba, "negative ABI id falls back to Rgba")
+}
+
+@Test
+pub fun TestHwDecoderConfigValidation(t: ^testing.Test) {
+	let defCfg = HwDecoderConfig{}
+	t.Assert(defCfg.codec == .H264, "default codec")
+	t.Equal(defCfg.width, 1280, "default width")
+	t.Equal(defCfg.height, 720, "default height")
+	t.Assert(defCfg.outputFormat == .Nv12, "default outputFormat")
+	match defCfg.Validate() {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("default config must validate: " + e.ToString())
+	}
+
+	match (HwDecoderConfig{ width: 127; height: 720 }).Validate() {
+		.Ok(_) => t.Fail("odd width must fail")
+		.Err(e) => t.Assert(e.kind == .InvalidDimensions, "expected InvalidDimensions for odd width")
+	}
+	match (HwDecoderConfig{ width: 128; height: 719 }).Validate() {
+		.Ok(_) => t.Fail("odd height must fail")
+		.Err(e) => t.Assert(e.kind == .InvalidDimensions, "expected InvalidDimensions for odd height")
+	}
+	match (HwDecoderConfig{ width: 0; height: 720 }).Validate() {
+		.Ok(_) => t.Fail("zero width must fail")
+		.Err(e) => t.Assert(e.kind == .InvalidDimensions, "expected InvalidDimensions for zero width")
+	}
+	match (HwDecoderConfig{ width: 128; height: -4 }).Validate() {
+		.Ok(_) => t.Fail("negative height must fail")
+		.Err(e) => t.Assert(e.kind == .InvalidDimensions, "expected InvalidDimensions for negative height")
+	}
+}
+
+@Test
+pub fun TestCandidateBackendLibrariesAndProbe(t: ^testing.Test) {
+	t.Assert(CandidateBackendLibraries(.VideoToolbox).Len() >= 2, "VideoToolbox candidates")
+	t.Assert(CandidateBackendLibraries(.VaApi).Len() >= 3, "VaApi candidates")
+	t.Assert(CandidateBackendLibraries(.Nvenc).Len() >= 4, "Nvenc candidates")
+	t.Equal(CandidateBackendLibraries(.MediaCodec).Len(), 1, "MediaCodec candidate")
+	t.Equal(VIDEO_HW_ABI_VERSION, 1u32, "ABI version constant")
+
 	let infos = ProbeAllBackends()
 	t.Equal(infos.Len(), 4, "probes 4 OS hardware backends")
+	t.Assert(infos[0].backend == .VideoToolbox, "index 0 is VideoToolbox")
+	t.Assert(infos[1].backend == .VaApi, "index 1 is VaApi")
+	t.Assert(infos[2].backend == .Nvenc, "index 2 is Nvenc")
+	t.Assert(infos[3].backend == .MediaCodec, "index 3 is MediaCodec")
 
+	// When shim env var is unset, ProbeBackend(.Shim) reports unavailable cleanly.
+	if os.LookupEnv(ENV_VIDEO_HW_SHIM_LIB) == .None {
+		let shimInfo = ProbeBackend(.Shim)
+		t.Assert(!shimInfo.available, "unset shim env must report unavailable")
+		t.Assert(shimInfo.reason.Len() > 0, "unavailable reason populated")
+	}
+}
+
+@Test
+pub fun TestVideoHwLibErrorGuards(t: ^testing.Test) {
+	match VideoHwLib.Load("") {
+		.Ok(_) => t.Fail("empty shim path must fail")
+		.Err(e) => t.Assert(e.kind == .CodecNotFound, "expected CodecNotFound for empty path")
+	}
+	match VideoHwLib.Load("bad\0shim.dylib") {
+		.Ok(_) => t.Fail("NUL shim path must fail")
+		.Err(e) => t.Assert(e.kind == .CodecNotFound, "expected CodecNotFound for NUL path")
+	}
 	match VideoHwLib.Load("/nonexistent/libmock_video_hw_missing.dylib") {
 		.Ok(_) => t.Fail("missing library must fail gracefully")
 		.Err(e) => t.Assert(e.kind == .CodecNotFound, "expected CodecNotFound")
 	}
+	if os.LookupEnv(ENV_VIDEO_HW_SHIM_LIB) == .None {
+		match VideoHwLib.LoadFromEnv() {
+			.Ok(_) => t.Fail("LoadFromEnv without env must fail")
+			.Err(e) => t.Assert(e.kind == .CodecNotFound, "expected CodecNotFound when env unset")
+		}
+	}
+}
 
-	// Verify BGRA -> RGBA swizzle.
+@Test
+pub fun TestBgraToRgba8888ConversionAndBounds(t: ^testing.Test) {
 	let bgra: List[U8] = [
 		30u8, 20u8, 10u8, 255u8, 60u8, 50u8, 40u8, 200u8, 90u8, 80u8, 70u8, 128u8, 12u8, 34u8, 56u8,
-		255u8,
+		0u8,
 	]
 	let rgba = ZeroFrameBuf(16)
 	match BgraToRgba8888Into(bgra.AsSlice(), 2, 2, rgba.AsSlice()) {
@@ -29,33 +150,103 @@ pub fun TestBackendProbeAndColorConversions(t: ^testing.Test) {
 			return
 		}
 	}
+	// Pixel 0
 	t.Equal(rgba[0], 10u8, "R0")
 	t.Equal(rgba[1], 20u8, "G0")
 	t.Equal(rgba[2], 30u8, "B0")
 	t.Equal(rgba[3], 255u8, "A0")
+	// Pixel 1
+	t.Equal(rgba[4], 40u8, "R1")
+	t.Equal(rgba[5], 50u8, "G1")
+	t.Equal(rgba[6], 60u8, "B1")
+	t.Equal(rgba[7], 200u8, "A1")
+	// Pixel 3 (alpha 0 preserved)
+	t.Equal(rgba[12], 56u8, "R3")
+	t.Equal(rgba[13], 34u8, "G3")
+	t.Equal(rgba[14], 12u8, "B3")
+	t.Equal(rgba[15], 0u8, "A3")
 
-	// Verify NV12 -> RGBA conversion (neutral chroma 128/128 -> gray).
+	// Undersized source
+	let shortSrc: List[U8] = [1u8, 2u8, 3u8, 4u8]
+	match BgraToRgba8888Into(shortSrc.AsSlice(), 2, 2, rgba.AsSlice()) {
+		.Ok(_) => t.Fail("undersized BGRA src must fail")
+		.Err(e) => t.Assert(e.kind == .BufferTooSmall, "expected BufferTooSmall for short src")
+	}
+	// Undersized destination
+	let shortDst = ZeroFrameBuf(8)
+	match BgraToRgba8888Into(bgra.AsSlice(), 2, 2, shortDst.AsSlice()) {
+		.Ok(_) => t.Fail("undersized RGBA dst must fail")
+		.Err(e) => t.Assert(e.kind == .BufferTooSmall, "expected BufferTooSmall for short dst")
+	}
+	// Invalid dimensions
+	match BgraToRgba8888Into(bgra.AsSlice(), 0, 2, rgba.AsSlice()) {
+		.Ok(_) => t.Fail("zero width must fail")
+		.Err(e) => t.Assert(e.kind == .InvalidDimensions, "expected InvalidDimensions")
+	}
+}
+
+@Test
+pub fun TestNv12ToRgba8888ConversionAndBounds(t: ^testing.Test) {
+	// Neutral chroma (Y=128, U=128, V=128) -> gray with opaque alpha 255
 	let nv12: List[U8] = [128u8, 128u8, 128u8, 128u8, 128u8, 128u8]
-	let rgba2 = ZeroFrameBuf(16)
-	match Nv12ToRgba8888Into(nv12.AsSlice(), 2, 2, rgba2.AsSlice()) {
+	let rgba = ZeroFrameBuf(16)
+	match Nv12ToRgba8888Into(nv12.AsSlice(), 2, 2, rgba.AsSlice()) {
 		.Ok(_) => {}
 		.Err(e) => {
 			t.Fail(e.ToString())
 			return
 		}
 	}
-	t.Equal(rgba2[3], 255u8, "NV12 alpha 255")
-	t.Equal(rgba2[0], rgba2[1], "neutral chroma R == G")
-	t.Equal(rgba2[1], rgba2[2], "neutral chroma G == B")
+	t.Equal(rgba[3], 255u8, "NV12 alpha 255")
+	t.Equal(rgba[0], rgba[1], "neutral chroma R == G")
+	t.Equal(rgba[1], rgba[2], "neutral chroma G == B")
+
+	// Colored chroma (high V -> red-dominant)
+	let nv12Red: List[U8] = [128u8, 128u8, 128u8, 128u8, 64u8, 220u8]
+	let rgbaRed = ZeroFrameBuf(16)
+	match Nv12ToRgba8888Into(nv12Red.AsSlice(), 2, 2, rgbaRed.AsSlice()) {
+		.Ok(_) => {}
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Assert(rgbaRed[0] > rgbaRed[2], "high V produces R > B")
+
+	// Odd dimensions rejected
+	match Nv12ToRgba8888Into(nv12.AsSlice(), 3, 2, rgba.AsSlice()) {
+		.Ok(_) => t.Fail("odd width must fail NV12")
+		.Err(e) => t.Assert(e.kind == .InvalidDimensions, "expected InvalidDimensions for odd width")
+	}
+	match Nv12ToRgba8888Into(nv12.AsSlice(), 2, 3, rgba.AsSlice()) {
+		.Ok(_) => t.Fail("odd height must fail NV12")
+		.Err(e) => t.Assert(e.kind == .InvalidDimensions, "expected InvalidDimensions for odd height")
+	}
+	// Truncated NV12 input
+	let trunc: List[U8] = [128u8, 128u8, 128u8, 128u8, 128u8]
+	match Nv12ToRgba8888Into(trunc.AsSlice(), 2, 2, rgba.AsSlice()) {
+		.Ok(_) => t.Fail("truncated NV12 must fail")
+		.Err(e) => t.Assert(e.kind == .BufferTooSmall, "expected BufferTooSmall for truncated NV12")
+	}
+	// Undersized RGBA output
+	let shortOut = ZeroFrameBuf(8)
+	match Nv12ToRgba8888Into(nv12.AsSlice(), 2, 2, shortOut.AsSlice()) {
+		.Ok(_) => t.Fail("undersized RGBA output must fail")
+		.Err(e) => t.Assert(e.kind == .BufferTooSmall, "expected BufferTooSmall for short RGBA out")
+	}
 }
 
 @Test
 pub fun TestMockVideoHwDylibWithMediaPlayer(t: ^testing.Test) {
-	let shimPath = match os.LookupEnv("LIN_VIDEO_HW_SHIM_LIB") {
+	let shimPath = match os.LookupEnv(ENV_VIDEO_HW_SHIM_LIB) {
 		.Some(p) => p
-		.None => return
+		.None => {
+			t.Skip("LIN_VIDEO_HW_SHIM_LIB not set")
+			return
+		}
 	}
 	if shimPath.Len() == 0 {
+		t.Skip("LIN_VIDEO_HW_SHIM_LIB is empty")
 		return
 	}
 	let lib = match VideoHwLib.Load(shimPath) {

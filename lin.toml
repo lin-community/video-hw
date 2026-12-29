@@ -1,6 +1,6 @@
 [package]
 name = "video-hw"
-version = "0.1.0"
+version = "0.1.1"
 lin = ">=0.22.0-rc.1"
 entry = "src"
 description = "Cross-OS hardware video codec bridge implementing player.VideoCodec via dynload 0.1.5 with dynamic probing for VideoToolbox, VA-API (libva), NVENC/NVDEC, and MediaCodec."

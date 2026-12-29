@@ -22,6 +22,7 @@ pub struct VideoHwVtable {
 fun ResolveVideoHwShim(handle: dynload.DynHandle, path: String) -> VideoHwVtable ! dynload.DynError {
 	let sAbi = try dynload.Sym(handle, "lin_vhw_abi_version")
 	let abiFn = sAbi.AsFunc[() -> U32]()
+	// SAFETY: `abiFn` was resolved from a loaded shim library and conforms to `uint32_t lin_vhw_abi_version(void)`.
 	if unsafe { abiFn.Call() } != VIDEO_HW_ABI_VERSION {
 		return .Err(dynload.DynError.New(.SymbolNotFound, "unexpected video-hw shim ABI version"))
 	}
@@ -86,6 +87,7 @@ def VideoHwLib {
 		var maxH: I32 = 0
 		var accel: I32 = 0
 		let fnCaps = vt.probeCaps
+		// SAFETY: `maxW`, `maxH`, and `accel` are valid stack out-pointers matching `lin_vhw_probe_caps`.
 		let rc = unsafe { fnCaps.Call(codec.ToAbiId(), &maxW, &maxH, &accel) }
 		if rc != 0 {
 			return .Err(player.NewError(.CodecNotFound, "video-hw: probe_caps failed with code " + rc.ToString()))
@@ -130,6 +132,7 @@ def VideoHwCodec {
 		let vt = try lib.Table()
 		var h: ?*ffi.CVoid = .None
 		let fnOpen = vt.decoderOpen
+		// SAFETY: `&h` is a valid stack out-pointer and dimensions were validated by `cfg.Validate()`.
 		let rc = unsafe {
 			fnOpen.Call(cfg.codec.ToAbiId(), cfg.width as I32, cfg.height as I32, cfg.outputFormat.ToAbiId(), &h)
 		}
@@ -177,6 +180,7 @@ def VideoHwCodec {
 			.None => return .Err(player.NewError(.DecodeError, "video-hw: handle missing"))
 		}
 		let fnReset = self.vt.reset
+		// SAFETY: `raw` is a live non-null decoder handle checked via `self.open` and `self.handle`.
 		let rc = unsafe { fnReset.Call(raw) }
 		if rc != 0 {
 			return .Err(player.NewError(.DecodeError, "video-hw: reset failed with code " + rc.ToString()))
@@ -192,6 +196,7 @@ def VideoHwCodec {
 		self.open = false
 		if let .Some(raw) = self.handle {
 			let fnClose = self.vt.decoderClose
+			// SAFETY: `raw` is a live decoder handle closed at most once (`self.open` cleared before call).
 			unsafe {
 				fnClose.Call(raw)
 			}
@@ -214,12 +219,16 @@ def VideoHwCodec: player.VideoCodec {
 			.Some(p) => p
 			.None => return .Err(player.NewError(.DecodeError, "video-hw: handle missing"))
 		}
+		if pkt.data.Len() > 0x7FFFFFFF {
+			return .Err(player.NewError(.DecodeError, "video-hw: packet exceeds I32 byte limit"))
+		}
 		let pktCopy = List[U8].WithCapacity(pkt.data.Len())
 		bytes.AppendList(pktCopy, pkt.data)
 		let keyFlag: I32 = if pkt.keyframe { 1 } else { 0 }
 		let fnSub = self.vt.submitPacket
 		var subRc: I32 = 0
 		fixed (pktCopy) {
+			// SAFETY: `raw` is live and `pktCopy` is pinned for the duration of `lin_vhw_submit_packet`.
 			subRc = unsafe {
 				fnSub.Call(raw, pktCopy.AsPtr(), pktCopy.Len() as I32, pkt.ptsUs, pkt.dtsUs, keyFlag)
 			}
@@ -234,6 +243,9 @@ def VideoHwCodec: player.VideoCodec {
 			.Bgra => pixels * 4
 			.Rgba => pixels * 4
 		}
+		if cap <= 0 || cap > 0x7FFFFFFF {
+			return .Err(player.NewError(.InvalidDimensions, "video-hw: frame buffer capacity out of range"))
+		}
 		let rawBuf = ZeroFrameBuf(cap)
 		var outW: I32 = 0
 		var outH: I32 = 0
@@ -243,6 +255,7 @@ def VideoHwCodec: player.VideoCodec {
 		let fnRecv = self.vt.receiveFrame
 		var recvRc: I32 = 0
 		fixed (rawBuf) {
+			// SAFETY: `raw` is live, `rawBuf` is pinned with capacity `cap`, and all out-pointers live on the stack.
 			recvRc = unsafe {
 				fnRecv.Call(raw, &outW, &outH, &outFmt, &outPts, rawBuf.AsPtr(), rawBuf.Len() as I32, &outLen)
 			}
@@ -252,6 +265,9 @@ def VideoHwCodec: player.VideoCodec {
 		}
 		if recvRc != 0 {
 			return .Err(player.NewError(.DecodeError, "video-hw: receive_frame failed: " + recvRc.ToString()))
+		}
+		if outLen < 0 || outLen as I64 > rawBuf.Len() {
+			return .Err(player.NewError(.DecodeError, "video-hw: invalid output frame byte length"))
 		}
 		let w = outW as I64
 		let h = outH as I64
@@ -290,6 +306,7 @@ def VideoHwCodec: player.VideoCodec {
 		}
 		if let .Some(raw) = self.handle {
 			let fnFlush = self.vt.flush
+			// SAFETY: `raw` is a live decoder handle checked via `self.open` and `self.handle`.
 			unsafe {
 				fnFlush.Call(raw)
 			}
