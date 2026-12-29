@@ -1,0 +1,306 @@
+//! Hardware video codec enums, backend descriptors, and caps/probing utilities.
+
+import dynload
+import media_player
+
+/// Environment variable overriding the native hardware video codec shim path.
+pub const ENV_VIDEO_HW_SHIM_LIB: String = "LIN_VIDEO_HW_SHIM_LIB"
+
+/// Expected flat C ABI version for hardware video codec shims.
+pub const VIDEO_HW_ABI_VERSION: U32 = 1u32
+
+/// Hardware acceleration backend families.
+pub enum HwBackendKind {
+	VideoToolbox
+	VaApi
+	Nvenc
+	MediaCodec
+	Shim
+}
+
+def HwBackendKind: Eq, ToString {
+	pub fun Eq(self, other: HwBackendKind) -> Bool {
+		match self {
+			.VideoToolbox => match other {
+				.VideoToolbox => true
+				_ => false
+			}
+			.VaApi => match other {
+				.VaApi => true
+				_ => false
+			}
+			.Nvenc => match other {
+				.Nvenc => true
+				_ => false
+			}
+			.MediaCodec => match other {
+				.MediaCodec => true
+				_ => false
+			}
+			.Shim => match other {
+				.Shim => true
+				_ => false
+			}
+		}
+	}
+
+	pub fun ToString(self) -> String {
+		match self {
+			.VideoToolbox => "videotoolbox"
+			.VaApi => "vaapi"
+			.Nvenc => "nvenc"
+			.MediaCodec => "mediacodec"
+			.Shim => "shim"
+		}
+	}
+}
+
+/// Supported hardware video coding standards.
+pub enum HwCodecKind {
+	H264
+	Hevc
+	Av1
+	Vp9
+}
+
+def HwCodecKind: Eq, ToString {
+	pub fun Eq(self, other: HwCodecKind) -> Bool {
+		match self {
+			.H264 => match other {
+				.H264 => true
+				_ => false
+			}
+			.Hevc => match other {
+				.Hevc => true
+				_ => false
+			}
+			.Av1 => match other {
+				.Av1 => true
+				_ => false
+			}
+			.Vp9 => match other {
+				.Vp9 => true
+				_ => false
+			}
+		}
+	}
+
+	pub fun ToString(self) -> String {
+		match self {
+			.H264 => "h264"
+			.Hevc => "hevc"
+			.Av1 => "av1"
+			.Vp9 => "vp9"
+		}
+	}
+
+	pub fun ToAbiId(self) -> I32 {
+		match self {
+			.H264 => 1
+			.Hevc => 2
+			.Av1 => 3
+			.Vp9 => 4
+		}
+	}
+}
+
+/// Hardware surface pixel formats returned by native decoders.
+pub enum HwPixelFormat {
+	Nv12
+	Bgra
+	Rgba
+}
+
+def HwPixelFormat: Eq, ToString {
+	pub fun Eq(self, other: HwPixelFormat) -> Bool {
+		match self {
+			.Nv12 => match other {
+				.Nv12 => true
+				_ => false
+			}
+			.Bgra => match other {
+				.Bgra => true
+				_ => false
+			}
+			.Rgba => match other {
+				.Rgba => true
+				_ => false
+			}
+		}
+	}
+
+	pub fun ToString(self) -> String {
+		match self {
+			.Nv12 => "nv12"
+			.Bgra => "bgra"
+			.Rgba => "rgba"
+		}
+	}
+
+	pub fun ToAbiId(self) -> I32 {
+		match self {
+			.Nv12 => 0
+			.Bgra => 1
+			.Rgba => 2
+		}
+	}
+
+	pub fun FromAbiId(id: I32) -> HwPixelFormat {
+		match id {
+			0 => .Nv12
+			1 => .Bgra
+			_ => .Rgba
+		}
+	}
+}
+
+/// Profile capabilities reported for a hardware codec.
+pub struct HwProfileCaps {
+	pub codec: HwCodecKind
+	pub maxWidth: I64
+	pub maxHeight: I64
+	pub hardwareAccelerated: Bool
+}
+
+/// Result of probing one hardware backend library on the host OS.
+pub struct HwBackendInfo {
+	pub backend: HwBackendKind
+	pub libraryPath: String
+	pub available: Bool
+	pub reason: String
+}
+
+/// Configuration used to open a hardware decoder session.
+pub struct HwDecoderConfig {
+	pub codec: HwCodecKind = .H264
+	pub width: I64 = 1280
+	pub height: I64 = 720
+	pub outputFormat: HwPixelFormat = .Nv12
+}
+
+def HwDecoderConfig {
+	pub fun Validate(self) -> Unit ! media_player.MediaError {
+		try media_player.ValidateFrameDims(self.width, self.height)
+		if self.width % 2 != 0 || self.height % 2 != 0 {
+			return .Err(media_player.NewError(.InvalidDimensions, "video-hw: dimensions must be even"))
+		}
+		.Ok(.())
+	}
+}
+
+/// Candidate dynamic library paths for a specific hardware acceleration backend.
+pub fun CandidateBackendLibraries(backend: HwBackendKind) -> List[String] {
+	match backend {
+		.VideoToolbox => [
+			"/System/Library/Frameworks/VideoToolbox.framework/VideoToolbox",
+			"/System/Library/Frameworks/VideoToolbox.framework/Versions/Current/VideoToolbox",
+		]
+		.VaApi => ["libva.so.2", "libva.so.1", "libva.so"]
+		.Nvenc => ["libnvcuvid.so.1", "libnvidia-encode.so.1", "nvcuvid.dll", "nvEncodeAPI64.dll"]
+		.MediaCodec => ["libmediandk.so"]
+		.Shim => dynload.ResolveCandidates("", ENV_VIDEO_HW_SHIM_LIB, [])
+	}
+}
+
+/// Probes a single hardware backend safely without failing if the OS library is missing.
+pub fun ProbeBackend(backend: HwBackendKind) -> HwBackendInfo {
+	let cands = CandidateBackendLibraries(backend)
+	if cands.Len() == 0 {
+		return HwBackendInfo{
+			backend: backend
+			libraryPath: ""
+			available: false
+			reason: "no candidate paths configured"
+		}
+	}
+	var lastErr = "library not found"
+	for path in cands {
+		match dynload.Open(path) {
+			.Ok(h) => {
+				dynload.Close(h)
+				return HwBackendInfo{
+					backend: backend
+					libraryPath: path
+					available: true
+					reason: "loaded"
+				}
+			}
+			.Err(e) => {
+				lastErr = e.ToString()
+			}
+		}
+	}
+	HwBackendInfo{
+		backend: backend
+		libraryPath: ""
+		available: false
+		reason: lastErr
+	}
+}
+
+/// Probes all standard hardware video backends and returns their availability table.
+pub fun ProbeAllBackends() -> List[HwBackendInfo] {
+	[
+		ProbeBackend(.VideoToolbox), ProbeBackend(.VaApi), ProbeBackend(.Nvenc),
+		ProbeBackend(.MediaCodec),
+	]
+}
+
+/// Converts a hardware `NV12` surface (`Y` plane + interleaved `UV` plane) into `RGBA8888`.
+/// Reuses `media_player.Yuv420ToRgba8888Into` after de-interleaving chroma planes.
+pub fun Nv12ToRgba8888Into(
+	nv12: Slice[U8],
+	width: I64,
+	height: I64,
+	rgbaOut: Slice[U8],
+) -> Unit ! media_player.MediaError {
+	try media_player.ValidateFrameDims(width, height)
+	if width % 2 != 0 || height % 2 != 0 {
+		return .Err(media_player.NewError(.InvalidDimensions, "video-hw: NV12 dimensions must be even"))
+	}
+	let lumaLen = width * height
+	let chromaLen = width / 2 * (height / 2)
+	if nv12.Len() < lumaLen + chromaLen * 2 {
+		return .Err(media_player.NewError(.BufferTooSmall, "video-hw: truncated NV12 buffer"))
+	}
+	let uPlane = List[U8].WithCapacity(chromaLen)
+	let vPlane = List[U8].WithCapacity(chromaLen)
+	var i: I64 = 0
+	for i < chromaLen {
+		uPlane.Push(nv12[lumaLen + i * 2])
+		vPlane.Push(nv12[lumaLen + i * 2 + 1])
+		i += 1
+	}
+	media_player.Yuv420ToRgba8888Into(
+		nv12[0..lumaLen],
+		uPlane.AsSlice(),
+		vPlane.AsSlice(),
+		width,
+		height,
+		.Bt709,
+		rgbaOut,
+	)
+}
+
+/// Swizzles a `BGRA8888` surface into `RGBA8888`.
+pub fun BgraToRgba8888Into(
+	bgra: Slice[U8],
+	width: I64,
+	height: I64,
+	rgbaOut: Slice[U8],
+) -> Unit ! media_player.MediaError {
+	try media_player.ValidateFrameDims(width, height)
+	let needed = width * height * 4
+	if bgra.Len() < needed || rgbaOut.Len() < needed {
+		return .Err(media_player.NewError(.BufferTooSmall, "video-hw: BGRA/RGBA buffer too small"))
+	}
+	var i: I64 = 0
+	for i < needed {
+		rgbaOut[i] = bgra[i + 2]
+		rgbaOut[i + 1] = bgra[i + 1]
+		rgbaOut[i + 2] = bgra[i]
+		rgbaOut[i + 3] = bgra[i + 3]
+		i += 4
+	}
+	.Ok(.())
+}

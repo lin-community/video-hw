@@ -1,0 +1,170 @@
+@file:When(BuildTarget.IS_TEST)
+
+import core.ffi
+import dynload
+import media_player
+import std.os
+import std.testing
+
+@Test
+pub fun TestBackendProbeAndColorConversions(t: ^testing.Test) {
+	let infos = ProbeAllBackends()
+	t.Equal(infos.Len(), 4, "probes 4 OS hardware backends")
+
+	match VideoHwLib.Load("/nonexistent/libmock_video_hw_missing.dylib") {
+		.Ok(_) => t.Fail("missing library must fail gracefully")
+		.Err(e) => t.Assert(e.kind == .CodecNotFound, "expected CodecNotFound")
+	}
+
+	// Verify BGRA -> RGBA swizzle.
+	let bgra: List[U8] = [
+		30u8, 20u8, 10u8, 255u8, 60u8, 50u8, 40u8, 200u8, 90u8, 80u8, 70u8, 128u8, 12u8, 34u8, 56u8,
+		255u8,
+	]
+	let rgba = ZeroFrameBuf(16)
+	match BgraToRgba8888Into(bgra.AsSlice(), 2, 2, rgba.AsSlice()) {
+		.Ok(_) => {}
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(rgba[0], 10u8, "R0")
+	t.Equal(rgba[1], 20u8, "G0")
+	t.Equal(rgba[2], 30u8, "B0")
+	t.Equal(rgba[3], 255u8, "A0")
+
+	// Verify NV12 -> RGBA conversion (neutral chroma 128/128 -> gray).
+	let nv12: List[U8] = [128u8, 128u8, 128u8, 128u8, 128u8, 128u8]
+	let rgba2 = ZeroFrameBuf(16)
+	match Nv12ToRgba8888Into(nv12.AsSlice(), 2, 2, rgba2.AsSlice()) {
+		.Ok(_) => {}
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Equal(rgba2[3], 255u8, "NV12 alpha 255")
+	t.Equal(rgba2[0], rgba2[1], "neutral chroma R == G")
+	t.Equal(rgba2[1], rgba2[2], "neutral chroma G == B")
+}
+
+@Test
+pub fun TestMockVideoHwDylibWithMediaPlayer(t: ^testing.Test) {
+	let shimPath = match os.LookupEnv("LIN_VIDEO_HW_SHIM_LIB") {
+		.Some(p) => p
+		.None => return
+	}
+	if shimPath.Len() == 0 {
+		return
+	}
+	let lib = match VideoHwLib.Load(shimPath) {
+		.Ok(v) => v
+		.Err(e) => {
+			t.Fail("VideoHwLib.Load failed: " + e.ToString())
+			return
+		}
+	}
+	let caps = match lib.ProbeCaps(.H264) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("ProbeCaps failed: " + e.ToString())
+			return
+		}
+	}
+	t.Assert(caps.hardwareAccelerated, "caps reports HW accel")
+	t.Equal(caps.maxWidth, 7680, "H264 max width 8K")
+
+	var codec = match VideoHwCodec.Open(lib, HwDecoderConfig{
+		codec: .H264
+		width: 16
+		height: 16
+		outputFormat: .Nv12
+	}) {
+		.Ok(c) => c
+		.Err(e) => {
+			t.Fail("VideoHwCodec.Open failed: " + e.ToString())
+			return
+		}
+	}
+	let rawHandle = codec.RawHandle()
+
+	// Drive VideoHwCodec directly through media_player.MediaPlayer!
+	var player = media_player.MediaPlayer.New(.ExternalClock)
+	player.Play(0)
+	let pkt1 = media_player.EncodedPacket{
+		ptsUs: 0
+		dtsUs: 0
+		keyframe: true
+		data: [42u8, 1u8, 2u8, 3u8]
+	}
+	let pkt2 = media_player.EncodedPacket{
+		ptsUs: 33333
+		dtsUs: 33333
+		keyframe: false
+		data: [84u8, 4u8, 5u8, 6u8]
+	}
+	match player.PushVideoPacket(pkt1, var codec) {
+		.Ok(_) => {}
+		.Err(e) => {
+			t.Fail("PushVideoPacket 1 failed: " + e.ToString())
+			return
+		}
+	}
+	match player.PushVideoPacket(pkt2, var codec) {
+		.Ok(_) => {}
+		.Err(e) => {
+			t.Fail("PushVideoPacket 2 failed: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(player.VideoQueueLen(), 2, "2 decoded HW frames queued")
+	match player.TickVideo(0) {
+		.Some(frame) => {
+			t.Equal(frame.width, 16, "frame width")
+			t.Equal(frame.height, 16, "frame height")
+			t.Equal(frame.data.Len(), 16 * 16 * 4, "RGBA byte count")
+			t.Equal(frame.data[3], 255u8, "opaque alpha")
+		}
+		.None => t.Fail("expected first decoded frame")
+	}
+
+	// SeekTo calls codec.Flush() cleanly.
+	player.SeekTo(0, 0, var codec)
+	t.Equal(codec.FlushCount(), 1, "Flush called by MediaPlayer.SeekTo")
+	match codec.Reset() {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("Reset failed: " + e.ToString())
+	}
+
+	// Verify C-side exact stats and 0 ABI errors.
+	match dynload.Open(shimPath) {
+		.Ok(h) => {
+			defer {
+				dynload.Close(h)
+			}
+			match dynload.Sym(h, "mock_vhw_stats") {
+				.Ok(sym) => {
+					if let .Some(rh) = rawHandle {
+						let statsFn = sym.AsFunc[(*ffi.CVoid, *U32, *U32, *U32, *U32) -> Unit]()
+						var frames: U32 = 0u32
+						var flushes: U32 = 0u32
+						var resets: U32 = 0u32
+						var errs: U32 = 0u32
+						unsafe {
+							statsFn.Call(rh, &frames, &flushes, &resets, &errs)
+						}
+						t.Equal(errs, 0u32, "zero C-side ABI errors")
+						t.Equal(frames, 2u32, "C decoded 2 frames")
+						t.Equal(flushes, 1u32, "C saw 1 flush")
+						t.Equal(resets, 1u32, "C saw 1 reset")
+					}
+				}
+				.Err(e) => t.Fail("mock_vhw_stats missing: " + e.ToString())
+			}
+		}
+		.Err(e) => t.Fail("stats open failed: " + e.ToString())
+	}
+	codec.Close()
+	t.Assert(!codec.IsOpen(), "codec closed")
+}

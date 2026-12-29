@@ -1,0 +1,31 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.testing
+
+@Bench
+pub fun BenchBgraToRgba64x64(b: ^testing.Bench) {
+	let bgra = ZeroFrameBuf(64 * 64 * 4)
+	let rgba = ZeroFrameBuf(64 * 64 * 4)
+	let src = bgra.AsSlice()
+	let dst = rgba.AsSlice()
+	b.Iter { =>
+		match BgraToRgba8888Into(src, 64, 64, dst) {
+			.Ok(_) => b.Keep(dst[0] as I64)
+			.Err(_) => {}
+		}
+	}
+}
+
+@Bench
+pub fun BenchNv12ToRgba32x32(b: ^testing.Bench) {
+	let nv12 = ZeroFrameBuf(32 * 32 * 3 / 2)
+	let rgba = ZeroFrameBuf(32 * 32 * 4)
+	let src = nv12.AsSlice()
+	let dst = rgba.AsSlice()
+	b.Iter { =>
+		match Nv12ToRgba8888Into(src, 32, 32, dst) {
+			.Ok(_) => b.Keep(dst[0] as I64)
+			.Err(_) => {}
+		}
+	}
+}
