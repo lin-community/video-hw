@@ -1,13 +1,13 @@
 [package]
 name = "video-hw"
-version = "0.1.1"
+version = "0.1.2"
 lin = ">=0.22.0-rc.1"
 entry = "src"
-description = "Cross-OS hardware video codec bridge implementing player.VideoCodec via dynload 0.1.5 with dynamic probing for VideoToolbox, VA-API (libva), NVENC/NVDEC, and MediaCodec."
-description_zh = "跨平台硬件视频编解码桥接库，基于 dynload 0.1.5 动态探测 VideoToolbox、VA-API（libva）、NVENC/NVDEC 与 MediaCodec，并完整实现 player.VideoCodec。"
+description = "Cross-OS hardware video codec bridge implementing player.VideoCodec via dynload with dynamic probing for VideoToolbox, VA-API (libva), NVENC/NVDEC, and MediaCodec."
+description_zh = "跨平台硬件视频编解码桥接库，基于 dynload 动态探测 VideoToolbox、VA-API（libva）、NVENC/NVDEC 与 MediaCodec，并完整实现 player.VideoCodec。"
 license = "Apache-2.0"
 
 [dependencies]
-"lin-community/bytes" = "^0.3.6"
-"lin-community/dynload" = "^0.1.5"
-"lin-community/player" = "^0.1.0"
+"lin-community/bytes" = "^0.3.8"
+"lin-community/dynload" = ">=0.1.7"
+"lin-community/player" = "^0.1.2"

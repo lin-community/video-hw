@@ -246,27 +246,81 @@ pub fun ProbeAllBackends() -> List[HwBackendInfo] {
 	]
 }
 
-/// Converts a hardware `NV12` surface (`Y` plane + interleaved `UV` plane) into `RGBA8888`.
-/// Reuses `player.Yuv420ToRgba8888Into` after de-interleaving chroma planes.
+@Inline
+@NoGC
+fun ClampU8(v: I32) -> U8 {
+	if v <= 0 {
+		0u8
+	} else if v >= 255 {
+		255u8
+	} else {
+		v as U8
+	}
+}
+
+/// Converts a hardware `NV12` surface (`Y` plane + interleaved `UV` plane) into `RGBA8888`
+/// using fused zero-allocation BT.709 conversion.
 pub fun Nv12ToRgba8888Into(nv12: Slice[U8], width: I64, height: I64, rgbaOut: Slice[U8]) -> Unit ! player.MediaError {
 	try player.ValidateFrameDims(width, height)
-	if width % 2 != 0 || height % 2 != 0 {
+	if (width & 1) != 0 || (height & 1) != 0 {
 		return .Err(player.NewError(.InvalidDimensions, "video-hw: NV12 dimensions must be even"))
 	}
 	let lumaLen = width * height
-	let chromaLen = width / 2 * (height / 2)
-	if nv12.Len() < lumaLen + chromaLen * 2 {
+	let chromaLen = (width >> 1) * (height >> 1)
+	if nv12.Len() < lumaLen + (chromaLen << 1) {
 		return .Err(player.NewError(.BufferTooSmall, "video-hw: truncated NV12 buffer"))
 	}
-	let uPlane = List[U8].WithCapacity(chromaLen)
-	let vPlane = List[U8].WithCapacity(chromaLen)
-	var i: I64 = 0
-	for i < chromaLen {
-		uPlane.Push(nv12[lumaLen + i * 2])
-		vPlane.Push(nv12[lumaLen + i * 2 + 1])
-		i += 1
+	let rgbaLen = lumaLen << 2
+	if rgbaOut.Len() < rgbaLen {
+		return .Err(player.NewError(.BufferTooSmall, "video-hw: RGBA output buffer too small"))
 	}
-	player.Yuv420ToRgba8888Into(nv12[0..lumaLen], uPlane.AsSlice(), vPlane.AsSlice(), width, height, .Bt709, rgbaOut)
+	let rowStride = width << 2
+	var yRow: I64 = 0
+	for yRow < height {
+		let yOff0 = yRow * width
+		let yOff1 = yOff0 + width
+		let uvRowOff = lumaLen + (yRow >> 1) * width
+		let dstRow0 = yRow * rowStride
+		let dstRow1 = dstRow0 + rowStride
+		var x: I64 = 0
+		for x < width {
+			let d = nv12[uvRowOff + x] as I32 - 128
+			let e = nv12[uvRowOff + x + 1] as I32 - 128
+			let rOff = 459 * e + 128
+			let gOff = -55 * d - 136 * e + 128
+			let bOff = 541 * d + 128
+
+			let c00 = (nv12[yOff0 + x] as I32 - 16) * 298
+			let o00 = dstRow0 + (x << 2)
+			rgbaOut[o00] = ClampU8((c00 + rOff) >> 8)
+			rgbaOut[o00 + 1] = ClampU8((c00 + gOff) >> 8)
+			rgbaOut[o00 + 2] = ClampU8((c00 + bOff) >> 8)
+			rgbaOut[o00 + 3] = 255u8
+
+			let c01 = (nv12[yOff0 + x + 1] as I32 - 16) * 298
+			rgbaOut[o00 + 4] = ClampU8((c01 + rOff) >> 8)
+			rgbaOut[o00 + 5] = ClampU8((c01 + gOff) >> 8)
+			rgbaOut[o00 + 6] = ClampU8((c01 + bOff) >> 8)
+			rgbaOut[o00 + 7] = 255u8
+
+			let c10 = (nv12[yOff1 + x] as I32 - 16) * 298
+			let o10 = dstRow1 + (x << 2)
+			rgbaOut[o10] = ClampU8((c10 + rOff) >> 8)
+			rgbaOut[o10 + 1] = ClampU8((c10 + gOff) >> 8)
+			rgbaOut[o10 + 2] = ClampU8((c10 + bOff) >> 8)
+			rgbaOut[o10 + 3] = 255u8
+
+			let c11 = (nv12[yOff1 + x + 1] as I32 - 16) * 298
+			rgbaOut[o10 + 4] = ClampU8((c11 + rOff) >> 8)
+			rgbaOut[o10 + 5] = ClampU8((c11 + gOff) >> 8)
+			rgbaOut[o10 + 6] = ClampU8((c11 + bOff) >> 8)
+			rgbaOut[o10 + 7] = 255u8
+
+			x += 2
+		}
+		yRow += 2
+	}
+	.Ok(.())
 }
 
 /// Swizzles a `BGRA8888` surface into `RGBA8888`.
