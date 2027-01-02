@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-面向 Lin（`>=0.22.0-rc.1`）的跨平台硬件视频编解码桥接库，基于 **`dynload`** 动态探测 **VideoToolbox**（macOS）、**VA-API / `libva`**（Linux）、**NVENC/NVDEC**（`libnvcuvid` / `nvEncodeAPI`）与 **MediaCodec**（`libmediandk`），完整实现 **`player.VideoCodec`**。
+面向 Lin（`>=0.22.0`）的跨平台硬件视频编解码桥接库，基于 **`dynload`** 动态探测 **VideoToolbox**（macOS）、**VA-API / `libva`**（Linux）、**NVENC/NVDEC**（`libnvcuvid` / `nvEncodeAPI`）与 **MediaCodec**（`libmediandk`），完整实现 **`player.VideoCodec`**。
 
 ## 特性
 
@@ -15,7 +15,7 @@
 
 ```toml
 [dependencies]
-"lin-community/video-hw" = "^0.1.2"
+"lin-community/video-hw" = "^0.1.4"
 ```
 
 ## 性能基准

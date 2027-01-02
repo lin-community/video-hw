@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Cross-platform hardware video codec bridge for Lin (`>=0.22.0-rc.1`) implementing **`player.VideoCodec`** via **`dynload`**, with dynamic runtime probing for **VideoToolbox** (macOS), **VA-API / `libva`** (Linux), **NVENC/NVDEC** (`libnvcuvid` / `nvEncodeAPI`), and **MediaCodec** (`libmediandk`).
+Cross-platform hardware video codec bridge for Lin (`>=0.22.0`) implementing **`player.VideoCodec`** via **`dynload`**, with dynamic runtime probing for **VideoToolbox** (macOS), **VA-API / `libva`** (Linux), **NVENC/NVDEC** (`libnvcuvid` / `nvEncodeAPI`), and **MediaCodec** (`libmediandk`).
 
 ## Features
 
@@ -15,7 +15,7 @@ Cross-platform hardware video codec bridge for Lin (`>=0.22.0-rc.1`) implementin
 
 ```toml
 [dependencies]
-"lin-community/video-hw" = "^0.1.2"
+"lin-community/video-hw" = "^0.1.4"
 ```
 
 ## Benchmarks
